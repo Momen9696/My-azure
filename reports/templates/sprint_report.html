@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Sprint report — {{ sprint }}</title>
+  <style>
+    body { font-family: "Segoe UI", sans-serif; color: #1b1a19; margin: 32px; line-height: 1.45; }
+    h1, h2 { font-weight: 650; margin-bottom: 8px; }
+    h2 { margin-top: 28px; border-bottom: 1px solid #d0d7de; padding-bottom: 4px; }
+    table { border-collapse: collapse; width: 100%; margin: 8px 0 16px; }
+    th, td { border: 1px solid #d0d7de; padding: 6px 8px; text-align: left; vertical-align: top; }
+    th { background: #f4f7fb; }
+    .meta, .note { color: #3b3a39; }
+    .kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .kpi { border: 1px solid #d0d7de; padding: 10px; }
+    .kpi span { display: block; font-size: 12px; color: #605e5c; }
+    .kpi strong { font-size: 22px; }
+    @media print {
+      body { margin: 12px; }
+      .no-print { display: none; }
+      a { color: inherit; text-decoration: none; }
+      h2 { break-after: avoid; }
+      tr { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <p class="no-print">Use the browser print dialog to save this report as PDF.</p>
+  <h1>{{ sprint }}</h1>
+  <p class="meta">{{ organization }} / {{ project }} / {{ team }}</p>
+  <p class="meta">{{ start_date }} to {{ finish_date }} · status {{ status }}</p>
+  <p class="meta">Iteration path: {{ iteration_path }}</p>
+  <p class="meta">Data refreshed {{ refreshed }} ({{ timezone_name }}). Values are converted from UTC. Date-only fields are calendar dates.</p>
+
+  <h2>KPI summary</h2>
+  <div class="kpis">
+    {% for label, value in kpis %}
+    <div class="kpi"><span>{{ label }}</span><strong>{{ value }}</strong></div>
+    {% endfor %}
+  </div>
+  <p class="note">{{ utilization_note }}</p>
+  <p class="note">{{ blocked_rule }}</p>
+
+  <h2>Charts</h2>
+  {% if state_chart %}{{ state_chart }}{% else %}<p>No state chart. The selection has no work items.</p>{% endif %}
+  {% if type_chart %}{{ type_chart }}{% endif %}
+  {% if assignee_chart %}{{ assignee_chart }}{% endif %}
+  {% if progress_available %}
+    {{ progress_chart }}
+    <p class="note">This line counts items that are in the sprint now and have a completed transition in their update history. It is not a remaining-work burndown.</p>
+  {% else %}
+    <p>Sprint progress over time is not shown because usable update history or sprint dates are unavailable.</p>
+  {% endif %}
+
+  <h2>Team workload and capacity</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Assignee</th><th>Assigned</th><th>Completed</th><th>Incomplete</th>
+        <th>Original estimate</th><th>Completed work</th><th>Remaining work</th>
+        <th>Capacity</th><th>Utilization</th><th>Note</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in workload %}
+      <tr>
+        <td>{{ row.assignee }}</td><td>{{ row.assigned }}</td><td>{{ row.completed }}</td><td>{{ row.incomplete }}</td>
+        <td>{{ row.original }}</td><td>{{ row.done_hours }}</td><td>{{ row.remaining_hours }}</td>
+        <td>{{ row.capacity }}</td><td>{{ row.utilization }}</td><td>{{ row.note }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="10">No workload rows.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <table>
+    <thead>
+      <tr><th>Member</th><th>Daily hours</th><th>Activities</th><th>Days off</th><th>Working days</th><th>Available hours</th><th>Remaining hours</th></tr>
+    </thead>
+    <tbody>
+      {% for row in capacity %}
+      <tr>
+        <td>{{ row.member }}</td><td>{{ row.daily }}</td><td>{{ row.activities }}</td><td>{{ row.days_off }}</td>
+        <td>{{ row.working_days }}</td><td>{{ row.available }}</td><td>{{ row.remaining }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="7">Capacity was not available.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="note">Daily hours are the sum of activity capacity. Activity hours are not added again. Days off are removed once.</p>
+
+  <h2>Risk summary</h2>
+  <table>
+    <thead><tr><th>Rule</th><th>Work item</th><th>Title</th><th>Reason</th></tr></thead>
+    <tbody>
+      {% for risk in risks %}
+      <tr><td>{{ risk.rule }}</td><td>{{ risk.item }}</td><td>{{ risk.title }}</td><td>{{ risk.reason }}</td></tr>
+      {% else %}
+      <tr><td colspan="4">No rule fired for the current thresholds.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if notes %}
+  <h2>Data quality</h2>
+  <ul>{% for note in notes %}<li>{{ note }}</li>{% endfor %}</ul>
+  {% endif %}
+
+  <h2>Work item details</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>ID</th><th>Title</th><th>Type</th><th>State</th><th>Assignee</th><th>Priority</th>
+        <th>Remaining</th><th>First active</th><th>First resolved</th><th>First closed</th>
+        <th>State duration</th><th>Reopens</th><th>History</th><th>URL</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for item in items %}
+      <tr>
+        <td>{{ item.id }}</td><td>{{ item.title }}</td><td>{{ item.type }}</td><td>{{ item.state }}</td>
+        <td>{{ item.assignee }}</td><td>{{ item.priority }}</td><td>{{ item.remaining }}</td>
+        <td>{{ item.first_active }}</td><td>{{ item.first_resolved }}</td><td>{{ item.first_closed }}</td>
+        <td>{{ item.duration }}</td><td>{{ item.reopen_count }}</td><td>{{ item.history }}</td>
+        <td>{% if item.url %}<a href="{{ item.url }}">{{ item.url }}</a>{% endif %}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="14">No work items in this selection.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <h2>Query, definitions, and limitations</h2>
+  <p class="meta">WIQL: {{ wiql }}</p>
+  <ul>{% for item in assumptions %}<li>{{ item }}</li>{% endfor %}</ul>
+  <table>
+    <thead><tr><th>Metric</th><th>Definition</th></tr></thead>
+    <tbody>
+      {% for name, meaning in definitions %}
+      <tr><td>{{ name }}</td><td>{{ meaning }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <ul>{% for item in limitations %}<li>{{ item }}</li>{% endfor %}</ul>
+</body>
+</html>
