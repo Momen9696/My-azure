@@ -16,11 +16,10 @@ from reports.rows import work_item_rows
 from services.analysis import analyze_sprint
 from services.azure_devops_client import AzureDevOpsClient, AzureDevOpsError
 from services.filters import filters_are_active
-from services.iteration_service import list_iterations
-from services.project_service import list_projects, list_teams
 from services.selection import selection_key, snapshot_for_selection
 from services.sprint_service import load_sprint_snapshot
-from ui.charts import completion_by_assignee, distribution_chart, progress_chart
+from services.sprint_url import SprintLink, parse_sprint_url, resolve_sprint
+from ui.charts import completion_by_assignee, distribution_chart, effort_cycle, progress_chart, status_cycle, user_stories
 from utils.dates import format_date, format_timestamp, require_timezone, today_in_timezone
 from utils.logging_config import configure_logging, get_logger
 from utils.redaction import sanitize_text
@@ -45,8 +44,8 @@ def main() -> None:
         """
         <style>
         div[data-testid="stMetric"] {
-            background: #ffffff;
-            border: 1px solid #e1e6ef;
+            background: #1B2430;
+            border: 1px solid #334155;
             padding: 8px 12px;
             border-radius: 8px;
         }
@@ -75,11 +74,31 @@ def main() -> None:
 
 
 def _init_state(settings: Settings) -> None:
-    st.session_state.setdefault("organization", settings.azdo_organization)
+    st.session_state.setdefault("saved_sprint_url", "")
+    st.session_state.setdefault("saved_pat", "")
+    _keep_field("sprint_url", "saved_sprint_url")
+    _keep_field("pat_override", "saved_pat")
     st.session_state.setdefault("stale_days", float(settings.azdo_risk_stale_active_days))
     st.session_state.setdefault("reopen_threshold", int(settings.azdo_risk_reopen_threshold))
     st.session_state.setdefault("priority_max", int(settings.azdo_risk_high_priority_max))
-    st.session_state.setdefault("pat_override", "")
+
+
+def _keep_field(widget_key: str, saved_key: str) -> None:
+    """Copy a Connection widget into durable session state, or restore it.
+
+    Streamlit drops a widget key when that widget is not on the current page.
+    The saved_* keys are not widgets, so the token and selection survive navigation.
+    """
+    if widget_key in st.session_state:
+        st.session_state[saved_key] = st.session_state[widget_key]
+    elif saved_key in st.session_state:
+        st.session_state[widget_key] = st.session_state[saved_key]
+
+
+def _field(widget_key: str, saved_key: str) -> str:
+    if widget_key in st.session_state and st.session_state[widget_key] is not None:
+        return str(st.session_state[widget_key])
+    return str(st.session_state.get(saved_key) or "")
 
 
 def _sidebar_thresholds() -> None:
@@ -92,18 +111,21 @@ def _sidebar_thresholds() -> None:
         _load_selected()
 
 
+def _sprint_url() -> str:
+    return _field("sprint_url", "saved_sprint_url").strip()
+
+
 def _token(settings: Settings) -> str:
-    override = (st.session_state.get("pat_override") or "").strip()
+    override = _field("pat_override", "saved_pat").strip()
     if override:
         return override
     return settings.azdo_pat.get_secret_value().strip()
 
 
-def _client(settings: Settings, organization: str) -> AzureDevOpsClient:
-    target = settings.connection_for(organization)
+def _client_for(settings: Settings, link: SprintLink) -> AzureDevOpsClient:
     token = settings.require_pat(_token(settings))
     return AzureDevOpsClient(
-        target.base_url,
+        link.base_url,
         token,
         api_version=settings.azdo_api_version,
         timeout=settings.azdo_request_timeout,
@@ -113,136 +135,65 @@ def _client(settings: Settings, organization: str) -> AzureDevOpsClient:
 
 def _render_connection(settings: Settings, zone) -> None:
     st.header("Connection and sprint")
-    st.caption("Read-only. The token is sent as HTTPS Basic authentication and is never written into reports.")
-    organization = st.text_input("Organization name or HTTPS URL", key="organization")
-    if settings.azdo_pat.get_secret_value().strip():
-        st.caption("A personal access token is loaded from the environment and is not shown.")
-    else:
-        st.caption("No token is configured in the environment.")
+    st.caption("Read-only. Paste the sprint page URL. The token is sent as HTTPS Basic authentication and is never written into reports.")
+    sprint_url = st.text_input(
+        "Sprint URL",
+        key="sprint_url",
+        placeholder="https://dev.azure.com/fabrikam/Fabrikam%20Fiber/_sprints/taskboard/Fabrikam%20Team/Fabrikam%20Fiber/Sprint%201",
+    )
     st.text_input(
-        "Session token",
+        "Personal access token",
         type="password",
         key="pat_override",
-        help="Optional override for this browser session. It is not saved to disk.",
+        placeholder="Paste a Work Items (Read) personal access token",
+        help="Kept for this app session when you open other pages. It is not written to .env or to reports.",
     )
-    try:
-        target = settings.connection_for(organization) if organization.strip() else None
-    except ConfigError as exc:
-        st.error(str(exc))
-        target = None
-    if target is not None:
-        st.caption(f"Service: {target.base_url}")
-        if target.ignored_path:
-            st.info("A project segment in the organization URL was ignored. Choose the project below.")
-
-    if st.button("Validate connection"):
-        _validate(settings, organization)
-    if st.button("Reload teams and sprints"):
-        st.session_state["teams_for"] = None
-        st.session_state["iterations_for"] = None
-        st.rerun()
-
-    projects = st.session_state.get("projects") if st.session_state.get("validated_org") == organization.strip() else None
-    if not projects:
-        st.info("Validate the connection to load projects, teams, and sprints.")
-        _freshness(zone)
-        return
-
-    names = [project.name for project in projects]
-    if st.session_state.get("project_choice") not in names:
-        preferred = settings.azdo_project if settings.azdo_project in names else names[0]
-        st.session_state["project_choice"] = preferred
-    st.selectbox("Project", names, key="project_choice")
-    project_name = st.session_state["project_choice"]
-    _ensure_teams(settings, organization, project_name)
-    teams = st.session_state.get("teams") if st.session_state.get("teams_for") == project_name else []
-    if not teams:
-        st.info("No teams were returned for this project.")
-        _freshness(zone)
-        return
-    team_names = [team.name for team in teams]
-    if st.session_state.get("team_choice") not in team_names:
-        preferred = settings.azdo_team if settings.azdo_team in team_names else team_names[0]
-        st.session_state["team_choice"] = preferred
-    st.selectbox("Team", team_names, key="team_choice")
-    team_name = st.session_state["team_choice"]
-    _ensure_iterations(settings, organization, project_name, team_name)
-    iterations = st.session_state.get("iterations") if st.session_state.get("iterations_for") == f"{project_name}|{team_name}" else []
-    if not iterations:
-        st.info("This team has no iterations. Sprint data is unavailable until an iteration exists.")
-        _freshness(zone)
-        return
-    labels = [_iteration_label(item) for item in iterations]
-    if st.session_state.get("iteration_label") not in labels:
-        st.session_state["iteration_label"] = labels[0]
-    st.selectbox("Sprint", labels, key="iteration_label")
-    iteration = iterations[labels.index(st.session_state["iteration_label"])]
-    st.session_state["selected_iteration_id"] = iteration.id
-    _sprint_summary(iteration)
-    if st.button("Load sprint data"):
+    _keep_field("sprint_url", "saved_sprint_url")
+    _keep_field("pat_override", "saved_pat")
+    if _field("pat_override", "saved_pat").strip():
+        st.caption("The token is saved for this session and stays available on the other pages.")
+    elif settings.azdo_pat.get_secret_value().strip():
+        st.caption("A personal access token is loaded from the environment and is not shown.")
+    else:
+        st.caption("No token is configured yet. Paste one above, then load the sprint.")
+    link = _parsed_link(sprint_url)
+    if link is not None:
+        st.caption(
+            f"{link.organization} / {link.project} / {link.team} / {link.iteration_path.replace(chr(92), ' / ')}"
+        )
+    if st.button("Load sprint data", disabled=link is None):
         _load_selected()
-    _show_loaded_banner(organization, project_name, team_name, iteration, zone)
+    iteration = _selected_iteration() if st.session_state.get("validated_sprint_url") == sprint_url.strip() else None
+    if iteration is not None:
+        _sprint_summary(iteration)
+        _show_loaded_banner(
+            str(st.session_state.get("sprint_organization") or ""),
+            str(st.session_state.get("sprint_project") or ""),
+            str(st.session_state.get("sprint_team") or ""),
+            iteration,
+            zone,
+        )
+    elif link is not None:
+        st.info("Load the sprint to fetch work items, capacity, and history for this URL.")
     _freshness(zone)
 
 
-def _validate(settings: Settings, organization: str) -> None:
+def _parsed_link(sprint_url: str) -> SprintLink | None:
+    if not sprint_url.strip():
+        return None
     try:
-        client = _client(settings, organization)
-        projects = list_projects(client)
-    except (ConfigError, AzureDevOpsError) as exc:
+        return parse_sprint_url(sprint_url)
+    except ConfigError as exc:
         st.error(str(exc))
-        return
-    except Exception:
-        logger.error("connection validation failed")
-        st.error("The connection could not be validated.")
-        return
-    st.session_state["projects"] = projects
-    st.session_state["validated_org"] = organization.strip()
-    st.session_state["teams_for"] = None
-    st.session_state["iterations_for"] = None
-    if projects:
-        st.success(f"Connection succeeded. {len(projects)} project(s) are visible to this token.")
-    else:
-        st.warning("The connection succeeded, but the token cannot see any projects.")
-
-
-def _ensure_teams(settings: Settings, organization: str, project_name: str) -> None:
-    if st.session_state.get("teams_for") == project_name:
-        return
-    try:
-        teams = list_teams(_client(settings, organization), project_name)
-    except (ConfigError, AzureDevOpsError) as exc:
-        st.session_state["teams"] = []
-        st.session_state["teams_for"] = project_name
-        st.error(str(exc))
-        return
-    st.session_state["teams"] = teams
-    st.session_state["teams_for"] = project_name
-    st.session_state["iterations_for"] = None
-
-
-def _ensure_iterations(settings: Settings, organization: str, project_name: str, team_name: str) -> None:
-    key = f"{project_name}|{team_name}"
-    if st.session_state.get("iterations_for") == key:
-        return
-    try:
-        iterations = list_iterations(_client(settings, organization), project_name, team_name)
-    except (ConfigError, AzureDevOpsError) as exc:
-        st.session_state["iterations"] = []
-        st.session_state["iterations_for"] = key
-        st.error(str(exc))
-        return
-    st.session_state["iterations"] = iterations
-    st.session_state["iterations_for"] = key
+        return None
 
 
 def _can_refresh() -> bool:
-    organization = (st.session_state.get("organization") or "").strip()
     return bool(
-        organization
-        and st.session_state.get("validated_org") == organization
-        and st.session_state.get("project_choice")
-        and st.session_state.get("team_choice")
+        _sprint_url()
+        and st.session_state.get("validated_sprint_url") == _sprint_url()
+        and st.session_state.get("sprint_project")
+        and st.session_state.get("sprint_team")
         and st.session_state.get("selected_iteration_id")
         and st.session_state.get("iterations")
     )
@@ -260,28 +211,33 @@ def _selected_iteration() -> Iteration | None:
 def _load_selected() -> None:
     settings = load_settings()
     zone = require_timezone(settings.azdo_display_timezone)
-    organization = (st.session_state.get("organization") or "").strip()
-    project_name = st.session_state.get("project_choice")
-    team_name = st.session_state.get("team_choice")
-    iteration = _selected_iteration()
-    if not organization or not project_name or not team_name or iteration is None:
-        st.warning("Choose an organization, project, team, and sprint before loading data.")
+    sprint_url = _sprint_url()
+    try:
+        link = parse_sprint_url(sprint_url)
+    except ConfigError as exc:
+        st.warning(str(exc))
         return
     progress = st.progress(0.0, text="Starting")
     try:
-        target = settings.connection_for(organization)
-        client = _client(settings, organization)
+        client = _client_for(settings, link)
+        team, iteration, iterations = resolve_sprint(client, link)
         snapshot = load_sprint_snapshot(
             client,
             settings,
-            organization=target.organization,
-            project=project_name,
-            team=team_name,
+            organization=link.organization,
+            project=link.project,
+            team=team.name,
             iteration=iteration,
             today=today_in_timezone(datetime.now(timezone.utc), zone),
             now=datetime.now(timezone.utc),
             progress=lambda fraction, message: progress.progress(min(1.0, fraction), text=message),
         )
+        st.session_state["iterations"] = iterations
+        st.session_state["selected_iteration_id"] = iteration.id
+        st.session_state["sprint_organization"] = link.organization
+        st.session_state["sprint_project"] = link.project
+        st.session_state["sprint_team"] = team.name
+        st.session_state["validated_sprint_url"] = sprint_url
     except (ConfigError, AzureDevOpsError) as exc:
         progress.empty()
         st.error(str(exc))
@@ -292,16 +248,18 @@ def _load_selected() -> None:
         st.error("The sprint could not be loaded.")
         return
     progress.empty()
-    key = selection_key(organization, project_name, team_name, iteration.id)
+    key = selection_key(link.organization, link.project, team.name, iteration.id)
     st.session_state["snapshot"] = snapshot
     st.session_state["loaded_key"] = key
     st.success(f"Loaded {snapshot.iteration.name}.")
 
 
 def _current_snapshot(zone):
-    organization = (st.session_state.get("organization") or "").strip()
-    project_name = st.session_state.get("project_choice") or ""
-    team_name = st.session_state.get("team_choice") or ""
+    if st.session_state.get("validated_sprint_url") != _sprint_url():
+        return None, ""
+    organization = str(st.session_state.get("sprint_organization") or "")
+    project_name = str(st.session_state.get("sprint_project") or "")
+    team_name = str(st.session_state.get("sprint_team") or "")
     iteration = _selected_iteration()
     if iteration is None:
         return None, ""
@@ -312,7 +270,7 @@ def _current_snapshot(zone):
 def _render_analysis_page(page: str, settings: Settings, zone) -> None:
     snapshot, key = _current_snapshot(zone)
     if snapshot is None:
-        st.info("No sprint data is loaded for the current selection. Open Connection, choose a sprint, and load it.")
+        st.info("No sprint data is loaded for this URL. Open Connection, paste the sprint URL, and load it.")
         _freshness(zone)
         return
     _prepare_filters(snapshot, key)
@@ -398,6 +356,7 @@ def _render_overview(snapshot, analysis) -> None:
         columns[index % 4].metric(label, value)
     st.caption(kpis.blocked_rule)
     st.caption(kpis.capacity_utilization_note)
+    _render_cycles(analysis)
     left, right = st.columns(2)
     state_chart = distribution_chart(analysis.items, "state", "Work items by state")
     type_chart = distribution_chart(analysis.items, "work_item_type", "Work items by type")
@@ -431,6 +390,59 @@ def _render_overview(snapshot, analysis) -> None:
             st.markdown(f"- {item}")
         for item in snapshot.warnings:
             st.markdown(f"- {item}")
+
+
+def _render_cycles(analysis) -> None:
+    st.subheader("Cycles")
+    stories_column, effort_column = st.columns(2)
+    stories = user_stories(analysis.items)
+    with stories_column:
+        st.markdown("**User stories**")
+        chart = status_cycle(analysis.items)
+        if chart:
+            st.plotly_chart(chart, use_container_width=True)
+        if stories:
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        {
+                            "ID": item.id,
+                            "Title": item.title,
+                            "Status": item.state or "Unknown",
+                            "Assignee": item.assigned_to or "Unassigned",
+                        }
+                        for item in sorted(stories, key=lambda item: (item.state.casefold(), item.id))
+                    ]
+                ),
+                use_container_width=True,
+                hide_index=True,
+            )
+        else:
+            st.info("This sprint has no User Story, Product Backlog Item, or Requirement work items.")
+    with effort_column:
+        st.markdown("**Resources**")
+        chart = effort_cycle(analysis.workload)
+        if chart:
+            st.plotly_chart(chart, use_container_width=True)
+        elif analysis.workload:
+            st.info("No Original Estimate is recorded, so the effort cycle has no hours to show.")
+        if analysis.workload:
+            st.caption("Estimated effort is the recorded Original Estimate. A blank value was not recorded and is not treated as zero.")
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        {
+                            "Resource": row.assignee,
+                            "Estimated effort (hours)": row.original_estimate,
+                        }
+                        for row in analysis.workload
+                    ]
+                ),
+                use_container_width=True,
+                hide_index=True,
+            )
+        else:
+            st.info("No team members or assigned work items were returned.")
 
 
 def _render_workload(snapshot, analysis) -> None:
@@ -512,7 +524,7 @@ def _render_export(snapshot, analysis, zone, settings: Settings) -> None:
 
 def _secret_list() -> list[str]:
     values = []
-    token = (st.session_state.get("pat_override") or "").strip()
+    token = _field("pat_override", "saved_pat").strip()
     if token:
         values.append(token)
     try:
@@ -553,13 +565,6 @@ def _freshness(zone) -> None:
         st.caption("The previous sprint remains stored, but it is hidden because the selection changed. Load the selected sprint to refresh.")
     else:
         st.caption("No successful refresh yet.")
-
-
-def _iteration_label(iteration: Iteration) -> str:
-    return (
-        f"{iteration.name} · {format_date(iteration.start_date) or 'no start'} to "
-        f"{format_date(iteration.finish_date) or 'no finish'} · {iteration.status}"
-    )
 
 
 def _percent(value: float | None) -> str:
