@@ -28,9 +28,9 @@ WORK_ITEM_FIELDS = [
     "Microsoft.VSTS.CMMI.Blocked",
 ]
 
-# Read-only POST routes. Azure DevOps uses POST for WIQL execution and the
-# work-item batch read. Every other POST, and all PUT, PATCH, and DELETE
-# calls, are rejected by the client.
+# POST routes that do not change existing work items. WIQL and the batch read
+# are queries. Creating a new work item is a separate POST to
+# /_apis/wit/workitems/$Type. PUT, PATCH, and DELETE stay rejected.
 READ_ONLY_POST_SUFFIXES = (
     "/_apis/wit/wiql",
     "/_apis/wit/workitemsbatch",

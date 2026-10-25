@@ -1,0 +1,4 @@
+ cd /Users/momen/intellijProjects/azure-devops
+python3 -m venv .venv
+source .venv/bin/activate
+python -m streamlit run app.py

@@ -105,3 +105,19 @@ def test_wiql_post_is_allowed():
     assert result.body["queryType"] == "flat"
     assert responses.calls[0].request.method == "POST"
     assert PAT not in responses.calls[0].request.body.decode()
+
+
+@responses.activate
+def test_create_work_item_posts_a_patch_document():
+    responses.add(responses.POST, f"{BASE}/Fabrikam/_apis/wit/workitems/%24Task", json={"id": 41})
+    result = client().create_work_item(
+        "Fabrikam",
+        "Task",
+        [{"op": "add", "path": "/fields/System.Title", "value": "Investigate"}],
+    )
+    assert result.body["id"] == 41
+    sent = responses.calls[0].request
+    body = sent.body.decode() if isinstance(sent.body, bytes) else sent.body
+    assert sent.headers["Content-Type"] == "application/json-patch+json"
+    assert PAT not in body
+    assert "Investigate" in body

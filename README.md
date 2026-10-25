@@ -1,8 +1,8 @@
-# Sprint Intelligence
+# myAzure
 
-Read-only Azure DevOps sprint dashboard. It loads a team's iteration, calculates workload, capacity, lifecycle history, and rule-based risks, and exports Excel and HTML reports.
+Azure DevOps sprint workspace. It loads a sprint from its page URL, shows workload, capacity, lifecycle history, and rule-based risks, and can create new Tasks or Bugs linked to the user stories in that sprint.
 
-The application never creates or updates Azure DevOps data. `POST` is used only for the documented WIQL query and work-item batch read.
+Reports do not change existing work items. Creating items is limited to **Add Work Items**, and only after an explicit preview and confirmation. Existing user stories are not edited.
 
 ## Setup
 
@@ -19,39 +19,64 @@ Edit `.env`. `.env` is gitignored. `.env.example` contains placeholders only.
 
 ### Personal access token
 
-Create a PAT with only:
+Put the token in `AZDO_PAT`, or paste it on the Connection page. The Connection page keeps the sprint URL and token for the browser session only. They are not written to `.env` and they are not written into Excel or HTML exports.
+
+The app sends the token as HTTPS Basic authentication with an empty username, which is the Azure DevOps PAT scheme. The token is not printed and not put in URLs.
+
+Reports need:
 
 - Work Items: Read
 - Project and Team: Read
 
-Do not grant write scopes. Put the token in `AZDO_PAT`. The app sends it as HTTPS Basic authentication with an empty username, which is the Azure DevOps PAT scheme. The token is not printed, not put in URLs, and not written into Excel or HTML exports.
+**Add Work Items** also needs Work Items: Read & Write. The reports pages still do not send `PUT`, `PATCH`, or `DELETE`.
 
-### Organization
+### Connection
 
-`AZDO_ORGANIZATION` accepts either a name or an HTTPS URL:
+Open **Connection** and paste the full sprint page URL, for example:
 
-- `fabrikam` → `https://dev.azure.com/fabrikam`
-- `https://dev.azure.com/fabrikam`
-- `https://fabrikam.visualstudio.com`
-- `https://tfs.example.com/tfs/DefaultCollection` for Azure DevOps Server
+`https://dev.azure.com/{org}/{project}/_sprints/taskboard/{team}/{iteration}`
 
-A project path on a `dev.azure.com` URL is ignored. Choose the project in the dashboard. Do not put the token in the URL.
+The same form accepts `https://{org}.visualstudio.com/...` and an Azure DevOps Server collection URL. `http://` URLs and URLs with embedded credentials are rejected.
 
-`AZDO_PROJECT` and `AZDO_TEAM` are optional defaults.
+`AZDO_ORGANIZATION`, `AZDO_PROJECT`, and `AZDO_TEAM` remain optional defaults for the environment file. The dashboard itself starts from the sprint URL.
 
 ## Run
+
+From IntelliJ or a terminal, after the virtual environment is active:
 
 ```bash
 python -m streamlit run app.py
 ```
 
-1. Open **Connection**.
-2. Validate the connection. Projects, teams, and sprints load from the API.
-3. Choose a sprint and load it.
-4. Use Overview, Team Workload, Work Items, and Sprint Risks.
-5. Export the current sprint and filters from **Export**. Open the HTML file and use the browser print dialog to save a PDF.
+`python -m streamlit` with no script only prints help. The theme is read at startup, so restart the process after changing `.streamlit/config.toml`.
 
-**Refresh data** reloads the selected sprint. The last successful refresh stays visible. A failed refresh does not replace it. Changing project, team, or sprint hides the previous sprint until you load the new selection.
+1. Open **Connection** and paste the sprint URL and token.
+2. Load the sprint.
+3. Use Sprint Overview, Team Workload, Work Items, Sprint Risks, and Export.
+4. Use **Add Work Items** when the token can create work items.
+
+**Refresh data** reloads the selected sprint. The last successful refresh stays visible. A failed refresh does not replace it.
+
+## Look
+
+The app name is **myAzure**. A blue-black title is shown at the top of every page and in the sidebar. The theme uses near-black and blue surfaces, Source Sans 3 for text, and IBM Plex Mono for code.
+
+## Add Work Items
+
+This page creates new Tasks or Bugs and links them to user stories in the selected sprint. It does not modify an existing story or an existing task.
+
+1. Choose the project, team, and sprint. The lists default from the loaded sprint URL.
+2. Load user stories. Search by id, title, state, or assignee. Select all, clear the selection, or select individual rows. Hidden rows stay selected when a search filter is on.
+3. Choose one or more quick titles. Each selected title is a separate work item. Two selected titles on three stories create six items.
+   - `[QC] Writing Test Cases`
+   - `[QC] Execute Test Cases`
+   - `[QC] Verify Resolved Bugs`
+   - **Add a new quick action** saves another title for this session. **Remove** drops a title you added.
+4. Assign from the quick list: Moamen Ali, Sherif Tawfik, or Unassigned. Filter the team members and use **Add to quick assigning list** to keep another person for this session. The same assignee is applied to every item in that run. A name that matches one team member is sent as that member's Azure DevOps account. A name that is not on the loaded team is sent as the display name.
+5. For a Task, choose Activity and Original Estimate. Activity is a dropdown and defaults to **Testing**. The list includes Deployment, Design, Development, Documentation, Requirements, Review, Testing, and Implementation, plus any other values the process allows. Original Estimate is 1–10 hours. Remaining Work is set to the same number and Completed Work is set to 0, because this process rejects an estimate with empty remaining work.
+6. For a Bug, Severity and Priority come from the project's allowed values. They are not a hardcoded list.
+7. Link type is Child or Related. Child means exactly one parent. In shared mode, the primary story receives that parent link and every other selected story is Related.
+8. Preview the plan, confirm it, then create. Nothing is written before confirmation. If you run the same plan again, a story that already has a child of the same type and exact title is skipped. Partial failures are reported per parent story, with the created work item id and link when creation succeeds.
 
 ## Tests
 
@@ -66,6 +91,15 @@ A live check is available only when you opt in:
 ```bash
 AZDO_RUN_INTEGRATION=1 python -m pytest -m integration
 ```
+
+### Sprint Overview cycles
+
+Sprint Overview adds two donut charts:
+
+- **User stories by current status** — User Story, Product Backlog Item, and Requirement items, grouped by their current state.
+- **Resources by estimated effort** — people with an Original Estimate greater than zero. The workload table still lists every person. A missing estimate stays blank rather than becoming zero.
+
+Slice colors stay in the blue range and are not reused across people. Names sit in the legend beside the ring.
 
 ## What is included
 
@@ -146,6 +180,10 @@ Read-only calls, all under `api-version=7.1`:
 - `GET /{organization}/{project}/{team}/_apis/work/teamsettings/teamfieldvalues`
 - `POST /{organization}/{project}/{team}/_apis/wit/wiql`
 - `POST /{organization}/{project}/_apis/wit/workitemsbatch`
+- `GET /{organization}/_apis/connectionData` for the signed-in identity
+- `GET /{organization}/_apis/projects/{project}/teams/{team}/members`
+- `GET /{organization}/{project}/_apis/wit/workitemtypes/{type}` and `GET /{organization}/{project}/_apis/wit/fields/{referenceName}` for allowed Activity, Severity, and Priority values
+- `POST /{organization}/{project}/_apis/wit/workitems/$Task` or `$Bug` with `Content-Type: application/json-patch+json`, only from **Add Work Items** after confirmation
 - `GET /{organization}/{project}/_apis/wit/workitemtypes/{type}/states`
 - `GET /{organization}/{project}/_apis/wit/workItems/{id}/updates`
 - `GET /{organization}/{project}/{team}/_apis/work/teamsettings/iterations/{iterationId}/capacities`

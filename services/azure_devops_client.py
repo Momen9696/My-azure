@@ -1,22 +1,24 @@
-"""Read-only Azure DevOps HTTP client.
+"""Azure DevOps HTTP client.
 
 Authentication is HTTP Basic with an empty username and the PAT as the
 password, which is the documented PAT scheme. The token is sent only in the
 Authorization header, never in the URL or logs.
 
-POST is allowed only for WIQL query execution and the work-item batch read.
-Those endpoints do not modify data. PUT, PATCH, and DELETE are always rejected.
+POST is allowed for WIQL, the work-item batch read, and creating a work item
+at ``/_apis/wit/workitems/$Type``. PUT, PATCH, and DELETE are always rejected,
+so existing work items cannot be changed.
 """
 
 from __future__ import annotations
 
 import base64
+import json
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import requests
 
@@ -59,14 +61,25 @@ def basic_pat_header(pat: str) -> str:
 
 def assert_read_only(method: str, path: str) -> None:
     verb = method.upper()
-    normalized = path.split("?", 1)[0].rstrip("/").lower()
+    normalized = unquote(path.split("?", 1)[0].rstrip("/"))
+    folded = normalized.lower()
     if verb in {"GET", "HEAD"}:
         return
-    if verb == "POST" and any(normalized.endswith(suffix) for suffix in READ_ONLY_POST_SUFFIXES):
+    if verb == "POST" and any(folded.endswith(suffix) for suffix in READ_ONLY_POST_SUFFIXES):
+        return
+    if verb == "POST" and _is_work_item_create(folded):
         return
     raise ReadOnlyViolation(
-        f"Blocked {verb} {normalized} because this application is read-only and cannot modify Azure DevOps."
+        f"Blocked {verb} {folded} because this application cannot modify existing Azure DevOps data."
     )
+
+
+def _is_work_item_create(path: str) -> bool:
+    marker = "/_apis/wit/workitems/$"
+    if marker not in path:
+        return False
+    work_item_type = path.split(marker, 1)[1]
+    return bool(work_item_type) and "/" not in work_item_type
 
 
 def _retry_delay(response: requests.Response, attempt: int) -> float:
@@ -116,10 +129,29 @@ def _safe_service_message(response: requests.Response) -> str:
         return ""
     if not isinstance(payload, dict):
         return ""
+    parts: list[str] = []
+    _collect_messages(payload, parts)
+    type_key = payload.get("typeKey")
+    if isinstance(type_key, str) and type_key and type_key not in parts:
+        parts.append(type_key)
+    text = sanitize_text(" ".join(parts))
+    if text.casefold() == "internal server error":
+        return "Internal Server Error. Azure DevOps rejected the work item patch."
+    return text[:500]
+
+
+def _collect_messages(payload: dict, parts: list[str]) -> None:
     message = payload.get("message")
-    if not isinstance(message, str):
-        return ""
-    return sanitize_text(message)[:500]
+    if isinstance(message, str) and message.strip() and message not in parts:
+        parts.append(message.strip())
+    inner = payload.get("innerException")
+    if isinstance(inner, dict):
+        _collect_messages(inner, parts)
+    properties = payload.get("customProperties")
+    if isinstance(properties, dict):
+        for value in properties.values():
+            if isinstance(value, str) and value.strip() and value not in parts:
+                parts.append(value.strip())
 
 
 class AzureDevOpsClient:
@@ -159,20 +191,38 @@ class AzureDevOpsClient:
     def post_json(self, *segments: str, body: dict[str, Any], params: dict[str, Any] | None = None) -> ApiResult:
         return self.request("POST", *segments, params=params, json_body=body)
 
+    def create_work_item(self, project: str, work_item_type: str, operations: list[dict[str, Any]]) -> ApiResult:
+        """Create one work item. The type is sent as ``$Type``, which is the create route.
+
+        This does not update an existing item. Callers must include at most one
+        parent relation in ``operations``.
+        """
+        name = work_item_type.strip()
+        if not name or name.startswith("$") or "/" in name:
+            raise AzureDevOpsError("Work item type is not valid for creation.")
+        return self.request("POST", project, "_apis", "wit", "workitems", f"${name}", patch_body=operations)
+
     def request(
         self,
         method: str,
         *segments: str,
         params: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
+        patch_body: list[dict[str, Any]] | None = None,
     ) -> ApiResult:
+        if json_body is not None and patch_body is not None:
+            raise AzureDevOpsError("A request cannot send both a JSON body and a patch document.")
         path = "/" + "/".join(quote(str(segment), safe="") for segment in segments)
         assert_read_only(method, path)
         url = self.base_url + path
         query = dict(params or {})
         query.setdefault("api-version", self.api_version)
         headers = {"Authorization": basic_pat_header(self._pat)}
-        if json_body is not None:
+        encoded_patch: str | None = None
+        if patch_body is not None:
+            headers["Content-Type"] = "application/json-patch+json"
+            encoded_patch = json.dumps(patch_body)
+        elif json_body is not None:
             headers["Content-Type"] = "application/json"
         attempt = 0
         while True:
@@ -181,7 +231,8 @@ class AzureDevOpsClient:
                     method.upper(),
                     url,
                     params=query,
-                    json=json_body,
+                    json=None if encoded_patch is not None else json_body,
+                    data=encoded_patch,
                     headers=headers,
                     timeout=(min(5.0, self.timeout), self.timeout),
                 )

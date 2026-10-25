@@ -1,10 +1,29 @@
 [theme]
 base = "dark"
-primaryColor = "#4DA3FF"
-backgroundColor = "#0E1117"
-secondaryBackgroundColor = "#1B2430"
-textColor = "#FAFAFA"
-font = "sans serif"
+primaryColor = "#6EA8FF"
+backgroundColor = "#0B1220"
+secondaryBackgroundColor = "#121A2B"
+textColor = "#E7EEF8"
+linkColor = "#9CC4FF"
+borderColor = "#243049"
+dataframeBorderColor = "#243049"
+dataframeHeaderBackgroundColor = "#162033"
+baseRadius = "0.65rem"
+font = "Source Sans 3:https://fonts.googleapis.com/css2?family=Source+Sans+3:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap"
+headingFont = "Source Sans 3:https://fonts.googleapis.com/css2?family=Source+Sans+3:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap"
+codeFont = "IBM Plex Mono:https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&display=swap"
+baseFontSize = 17
+baseFontWeight = 400
+headingFontSizes = ["2.05rem", "1.6rem", "1.3rem", "1.12rem", "1.02rem", "0.95rem"]
+headingFontWeights = [600, 550, 550, 500, 500, 500]
+metricValueFontSize = "1.7rem"
+metricValueFontWeight = 550
+chartCategoricalColors = ["#6EA8FF", "#3D6FBF", "#9CC4FF", "#4C7EA8", "#7AA2D6", "#2F4E7A", "#A9C7E8", "#5C89C4"]
+
+[theme.sidebar]
+backgroundColor = "#0E1626"
+secondaryBackgroundColor = "#162033"
+borderColor = "#243049"
 
 [browser]
 gatherUsageStats = false

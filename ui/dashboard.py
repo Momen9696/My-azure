@@ -1,4 +1,4 @@
-"""Sprint Intelligence dashboard."""
+"""myAzure dashboard."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from services.filters import filters_are_active
 from services.selection import selection_key, snapshot_for_selection
 from services.sprint_service import load_sprint_snapshot
 from services.sprint_url import SprintLink, parse_sprint_url, resolve_sprint
+from ui.add_work_items import render_add_work_items
 from ui.charts import completion_by_assignee, distribution_chart, effort_cycle, progress_chart, status_cycle, user_stories
 from utils.dates import format_date, format_timestamp, require_timezone, today_in_timezone
 from utils.logging_config import configure_logging, get_logger
@@ -32,6 +33,7 @@ PAGES = (
     "Sprint Overview",
     "Team Workload",
     "Work Items",
+    "Add Work Items",
     "Sprint Risks",
     "Export",
 )
@@ -39,15 +41,94 @@ PAGES = (
 
 def main() -> None:
     configure_logging()
-    st.set_page_config(page_title="Sprint Intelligence", layout="wide")
+    st.set_page_config(page_title="myAzure", layout="wide")
     st.markdown(
         """
         <style>
+        html, body, [data-testid="stAppViewContainer"] {
+            line-height: 1.55;
+        }
+        h1, h2, h3, h4 {
+            letter-spacing: -0.015em;
+        }
         div[data-testid="stMetric"] {
-            background: #1B2430;
-            border: 1px solid #334155;
-            padding: 8px 12px;
-            border-radius: 8px;
+            background: #121A2B;
+            border: 1px solid #243049;
+            padding: 12px 16px;
+            border-radius: 12px;
+        }
+        div[data-testid="stMetricLabel"],
+        div[data-testid="stCaptionContainer"] {
+            color: #B7C6DC;
+        }
+        [data-testid="stDataFrame"] {
+            border-radius: 12px;
+        }
+        .myazure-brand {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            margin: 0 0 1.25rem;
+            padding: 14px 16px;
+            border: 1px solid #243049;
+            border-radius: 16px;
+            background:
+                radial-gradient(120% 140% at 0% 0%, rgba(110, 168, 255, 0.18), transparent 46%),
+                linear-gradient(180deg, #162033 0%, #0E1626 100%);
+            box-shadow: inset 0 1px 0 rgba(156, 196, 255, 0.16);
+        }
+        .myazure-brand.compact {
+            gap: 10px;
+            margin: 0 0 0.85rem;
+            padding: 10px 12px;
+            border-radius: 12px;
+        }
+        .myazure-mark {
+            width: 42px;
+            height: 42px;
+            flex: 0 0 42px;
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 4px;
+            padding: 7px;
+            border-radius: 12px;
+            background: #0B1220;
+            border: 1px solid #2C4066;
+            box-shadow: 0 0 16px rgba(110, 168, 255, 0.22);
+        }
+        .myazure-brand.compact .myazure-mark {
+            width: 32px;
+            height: 32px;
+            flex-basis: 32px;
+            gap: 3px;
+            padding: 5px;
+            border-radius: 9px;
+        }
+        .myazure-mark span {
+            display: block;
+            border-radius: 3px;
+            background: #6EA8FF;
+        }
+        .myazure-mark span:nth-child(2) { background: #9CC4FF; }
+        .myazure-mark span:nth-child(3) { background: #3D6FBF; }
+        .myazure-mark span:nth-child(4) { background: #E7EEF8; }
+        .myazure-name {
+            font-family: "Source Sans 3", "Segoe UI", sans-serif;
+            font-size: 1.85rem;
+            font-weight: 600;
+            letter-spacing: -0.04em;
+            line-height: 1;
+            color: #E7EEF8;
+        }
+        .myazure-brand.compact .myazure-name { font-size: 1.25rem; }
+        .myazure-name span { color: #6EA8FF; }
+        .myazure-tag {
+            margin-top: 5px;
+            font-family: "Source Sans 3", "Segoe UI", sans-serif;
+            font-size: 0.72rem;
+            letter-spacing: 0.16em;
+            text-transform: uppercase;
+            color: #8EA4C4;
         }
         </style>
         """,
@@ -64,11 +145,15 @@ def main() -> None:
         st.error(str(exc))
         return
     _init_state(settings)
+    _render_brand(st.sidebar, compact=True)
     st.sidebar.radio("Navigate", PAGES, key="page")
     _sidebar_thresholds()
     page = st.session_state["page"]
+    _render_brand(st)
     if page == "Connection":
         _render_connection(settings, zone)
+    elif page == "Add Work Items":
+        render_add_work_items(settings)
     else:
         _render_analysis_page(page, settings, zone)
 
@@ -120,6 +205,22 @@ def _token(settings: Settings) -> str:
     if override:
         return override
     return settings.azdo_pat.get_secret_value().strip()
+
+
+def _render_brand(target, *, compact: bool = False) -> None:
+    kind = "myazure-brand compact" if compact else "myazure-brand"
+    target.markdown(
+        f"""
+        <div class="{kind}">
+            <div class="myazure-mark" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+            <div>
+                <div class="myazure-name">my<span>Azure</span></div>
+                <div class="myazure-tag">Sprint workspace</div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 def _client_for(settings: Settings, link: SprintLink) -> AzureDevOpsClient:
@@ -394,55 +495,52 @@ def _render_overview(snapshot, analysis) -> None:
 
 def _render_cycles(analysis) -> None:
     st.subheader("Cycles")
-    stories_column, effort_column = st.columns(2)
     stories = user_stories(analysis.items)
-    with stories_column:
-        st.markdown("**User stories**")
-        chart = status_cycle(analysis.items)
-        if chart:
-            st.plotly_chart(chart, use_container_width=True)
-        if stories:
-            st.dataframe(
-                pd.DataFrame(
-                    [
-                        {
-                            "ID": item.id,
-                            "Title": item.title,
-                            "Status": item.state or "Unknown",
-                            "Assignee": item.assigned_to or "Unassigned",
-                        }
-                        for item in sorted(stories, key=lambda item: (item.state.casefold(), item.id))
-                    ]
-                ),
-                use_container_width=True,
-                hide_index=True,
-            )
-        else:
-            st.info("This sprint has no User Story, Product Backlog Item, or Requirement work items.")
-    with effort_column:
-        st.markdown("**Resources**")
-        chart = effort_cycle(analysis.workload)
-        if chart:
-            st.plotly_chart(chart, use_container_width=True)
-        elif analysis.workload:
-            st.info("No Original Estimate is recorded, so the effort cycle has no hours to show.")
-        if analysis.workload:
-            st.caption("Estimated effort is the recorded Original Estimate. A blank value was not recorded and is not treated as zero.")
-            st.dataframe(
-                pd.DataFrame(
-                    [
-                        {
-                            "Resource": row.assignee,
-                            "Estimated effort (hours)": row.original_estimate,
-                        }
-                        for row in analysis.workload
-                    ]
-                ),
-                use_container_width=True,
-                hide_index=True,
-            )
-        else:
-            st.info("No team members or assigned work items were returned.")
+    st.markdown("**User stories**")
+    chart = status_cycle(analysis.items)
+    if chart:
+        st.plotly_chart(chart, use_container_width=True)
+    if stories:
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "ID": item.id,
+                        "Title": item.title,
+                        "Status": item.state or "Unknown",
+                        "Assignee": item.assigned_to or "Unassigned",
+                    }
+                    for item in sorted(stories, key=lambda item: (item.state.casefold(), item.id))
+                ]
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
+    else:
+        st.info("This sprint has no User Story, Product Backlog Item, or Requirement work items.")
+    st.markdown("**Resources**")
+    chart = effort_cycle(analysis.workload)
+    if chart:
+        st.plotly_chart(chart, use_container_width=True)
+    elif analysis.workload:
+        st.info("No Original Estimate is recorded, so the effort cycle has no hours to show.")
+    if analysis.workload:
+        st.caption("Estimated effort is the recorded Original Estimate. A blank value was not recorded and is not treated as zero.")
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "Resource": row.assignee,
+                        "Estimated effort (hours)": row.original_estimate,
+                    }
+                    for row in analysis.workload
+                ]
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
+    else:
+        st.info("No team members or assigned work items were returned.")
 
 
 def _render_workload(snapshot, analysis) -> None:
