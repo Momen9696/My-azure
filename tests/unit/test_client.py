@@ -81,10 +81,35 @@ def test_project_continuation_token():
     assert "continuationToken=page-2" in responses.calls[1].request.url
 
 
+@responses.activate
+def test_requirement_suite_query_patch_is_allowed():
+    responses.add(
+        responses.PATCH,
+        f"{BASE}/Fabrikam/_apis/testplan/plans/15/suites/20",
+        json={"id": 20},
+    )
+    result = client().request(
+        "PATCH",
+        "Fabrikam",
+        "_apis",
+        "testplan",
+        "plans",
+        "15",
+        "suites",
+        "20",
+        json_body={"queryString": "SELECT [System.Id] FROM WorkItems"},
+    )
+    assert result.body["id"] == 20
+    assert responses.calls[0].request.method == "PATCH"
+    assert PAT not in (responses.calls[0].request.body or b"").decode()
+
+
 def test_mutating_methods_are_rejected_without_a_request():
     http = client()
     with pytest.raises(ReadOnlyViolation):
         http.request("PATCH", "proj", "_apis", "wit", "workitems", "1")
+    with pytest.raises(ReadOnlyViolation):
+        http.request("PATCH", "proj", "_apis", "testplan", "plans", "15", "suites", "20", "points")
     with pytest.raises(ReadOnlyViolation):
         http.request("DELETE", "_apis", "wit", "workitems", "1")
     with pytest.raises(ReadOnlyViolation):

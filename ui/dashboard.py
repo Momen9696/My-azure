@@ -20,6 +20,7 @@ from services.selection import selection_key, snapshot_for_selection
 from services.sprint_service import load_sprint_snapshot
 from services.sprint_url import SprintLink, parse_sprint_url, resolve_sprint
 from ui.add_work_items import render_add_work_items
+from ui.requirement_suites import render_requirement_suites
 from ui.charts import completion_by_assignee, distribution_chart, effort_cycle, progress_chart, status_cycle, user_stories
 from utils.dates import format_date, format_timestamp, require_timezone, today_in_timezone
 from utils.logging_config import configure_logging, get_logger
@@ -34,6 +35,7 @@ PAGES = (
     "Team Workload",
     "Work Items",
     "Add Work Items",
+    "Requirement Suites",
     "Sprint Risks",
     "Export",
 )
@@ -63,6 +65,41 @@ def main() -> None:
         }
         [data-testid="stDataFrame"] {
             border-radius: 12px;
+        }
+        [data-testid="stStatusWidget"] {
+            background: #121A2B !important;
+            border: 1px solid #243049 !important;
+            border-radius: 999px !important;
+            color: #E7EEF8 !important;
+        }
+        [data-testid="stStatusWidgetRunningManIcon"] {
+            display: none !important;
+        }
+        [data-testid="stStatusWidgetRunningIcon"] {
+            width: 18px !important;
+            height: 18px !important;
+        }
+        [data-testid="stStatusWidgetRunningIcon"]::after {
+            content: "";
+            display: block;
+            width: 16px;
+            height: 16px;
+            box-sizing: border-box;
+            border-radius: 50%;
+            border: 2px solid #243049;
+            border-top-color: #6EA8FF;
+            border-right-color: #9CC4FF;
+            animation: myazure-spin 0.7s linear infinite;
+        }
+        @keyframes myazure-spin {
+            to { transform: rotate(360deg); }
+        }
+        [data-testid="stProgress"] > div {
+            background: #162033;
+            border-radius: 999px;
+        }
+        [data-testid="stProgress"] > div > div {
+            background: linear-gradient(90deg, #3D6FBF, #6EA8FF);
         }
         .myazure-brand {
             display: flex;
@@ -154,6 +191,8 @@ def main() -> None:
         _render_connection(settings, zone)
     elif page == "Add Work Items":
         render_add_work_items(settings)
+    elif page == "Requirement Suites":
+        render_requirement_suites(settings)
     else:
         _render_analysis_page(page, settings, zone)
 

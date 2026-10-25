@@ -4,15 +4,17 @@ Authentication is HTTP Basic with an empty username and the PAT as the
 password, which is the documented PAT scheme. The token is sent only in the
 Authorization header, never in the URL or logs.
 
-POST is allowed for WIQL, the work-item batch read, and creating a work item
-at ``/_apis/wit/workitems/$Type``. PUT, PATCH, and DELETE are always rejected,
-so existing work items cannot be changed.
+POST is allowed for WIQL, the work-item batch read, creating a work item
+at ``/_apis/wit/workitems/$Type``, and creating a test suite. PATCH is allowed
+only to set the query on a test suite that was just created. PUT, DELETE, and
+any other PATCH are rejected, so existing work items cannot be changed.
 """
 
 from __future__ import annotations
 
 import base64
 import json
+import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -67,11 +69,25 @@ def assert_read_only(method: str, path: str) -> None:
         return
     if verb == "POST" and any(folded.endswith(suffix) for suffix in READ_ONLY_POST_SUFFIXES):
         return
-    if verb == "POST" and _is_work_item_create(folded):
+    if verb == "POST" and (_is_work_item_create(folded) or _is_test_suite_create(folded)):
+        return
+    if verb == "PATCH" and _is_test_suite_query_update(folded):
         return
     raise ReadOnlyViolation(
         f"Blocked {verb} {folded} because this application cannot modify existing Azure DevOps data."
     )
+
+
+_TEST_SUITE_CREATE = re.compile(r"/_apis/testplan/plans/\d+/suites$")
+_TEST_SUITE_QUERY = re.compile(r"/_apis/testplan/plans/\d+/suites/\d+$")
+
+
+def _is_test_suite_create(path: str) -> bool:
+    return _TEST_SUITE_CREATE.search(path) is not None
+
+
+def _is_test_suite_query_update(path: str) -> bool:
+    return _TEST_SUITE_QUERY.search(path) is not None
 
 
 def _is_work_item_create(path: str) -> bool:

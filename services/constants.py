@@ -30,7 +30,8 @@ WORK_ITEM_FIELDS = [
 
 # POST routes that do not change existing work items. WIQL and the batch read
 # are queries. Creating a new work item is a separate POST to
-# /_apis/wit/workitems/$Type. PUT, PATCH, and DELETE stay rejected.
+# /_apis/wit/workitems/$Type. Creating a requirement suite is a separate POST
+# under /_apis/testplan/plans/{planId}/suites. PUT and DELETE stay rejected.
 READ_ONLY_POST_SUFFIXES = (
     "/_apis/wit/wiql",
     "/_apis/wit/workitemsbatch",
