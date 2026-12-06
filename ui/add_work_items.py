@@ -11,6 +11,14 @@ from services.azure_devops_client import AzureDevOpsClient, AzureDevOpsError
 from services.iteration_service import list_iterations
 from services.project_service import list_projects, list_teams
 from services.sprint_url import parse_sprint_url
+from services.story_context import (
+    load_story_context,
+    resolve_context_fields,
+    story_context_document,
+    story_context_json,
+    story_context_pdf,
+    user_stories_only,
+)
 from services.work_item_create import (
     ACTIVITY_FIELD,
     DUPLICATE_POLICY,
@@ -58,11 +66,18 @@ def render_add_work_items(settings: Settings) -> None:
         return
     selected = _story_selector(stories)
     st.caption(f"{len(selected)} user story(s) selected.")
+    source = _context_source(selected)
+    if selected:
+        assignees, current = _assignees(client, project_name, team_name, team_id, iteration.id)
+        _configuration(client, project_name, link.base_url, selected, assignees, current)
+    targets = user_stories_only(stories) if source == "sprint" else selected
+    if targets:
+        _download_story_context(client, project_name, team_name, iteration, targets, source)
+    elif source == "sprint":
+        st.info("This sprint has no work items of type User Story.")
     if not selected:
-        st.info("Select at least one user story.")
+        st.info("Select at least one user story, or use extract the sprint.")
         return
-    assignees, current = _assignees(client, project_name, team_name, team_id, iteration.id)
-    _configuration(client, project_name, link.base_url, selected, assignees, current)
 
 
 def _connection_link():
@@ -222,6 +237,111 @@ def _story_selector(stories: list[StoryRow]) -> list[StoryRow]:
     selected_ids = merge_selection(selected_ids, {story.id for story in shown}, checked)
     st.session_state["add_selected_story_ids"] = sorted(selected_ids)
     return [story for story in stories if story.id in selected_ids]
+
+
+def _context_source(selected: list[StoryRow]) -> str:
+    ids = tuple(story.id for story in selected)
+    previous = st.session_state.get("add_context_selected_ids")
+    clicked = st.button("extract the sprint")
+    if clicked:
+        source = "sprint"
+    elif previous == ids and st.session_state.get("add_context_source") == "sprint":
+        source = "sprint"
+    else:
+        source = "selection"
+    st.session_state["add_context_source"] = source
+    st.session_state["add_context_selected_ids"] = ids
+    if source == "sprint":
+        st.caption("Exporting every User Story in this sprint.")
+    return source
+
+
+def _download_story_context(
+    client,
+    project_name: str,
+    team_name: str,
+    iteration: Iteration,
+    selected: list[StoryRow],
+    source: str,
+) -> None:
+    scope = f"{client.base_url}|{project_name}|body-v6"
+    if st.session_state.get("add_context_scope") != scope:
+        st.session_state["add_context_rows"] = {}
+        st.session_state["add_context_fields"] = None
+        st.session_state["add_context_pdf"] = None
+        st.session_state["add_context_pdf_for"] = None
+        st.session_state["add_context_scope"] = scope
+    rows: dict[int, dict] = st.session_state["add_context_rows"]
+    missing = [story for story in selected if story.id not in rows]
+    if missing:
+        try:
+            if st.session_state.get("add_context_fields") is None:
+                st.session_state["add_context_fields"] = resolve_context_fields(client, project_name)
+            loaded = load_story_context(client, project_name, missing, st.session_state["add_context_fields"])
+        except AzureDevOpsError as exc:
+            st.error(str(exc))
+            return
+        for row in loaded:
+            rows[int(row["id"])] = row
+    document = story_context_document(
+        [rows[story.id] for story in selected],
+        project=project_name,
+        team=team_name,
+        sprint=iteration.name,
+        iteration_path=iteration.path,
+    )
+    json_payload = story_context_json(document)
+    stories = document["stories"]
+    body_keys = (
+        "description",
+        "acceptance_criteria",
+        "design",
+        "field_validations",
+        "scenarios_validations",
+        "core_mapping",
+        "dependencies",
+    )
+    if stories and all(not any(story.get(key) for key in body_keys) for story in stories):
+        st.warning("Azure DevOps returned no story text for this export.")
+    if st.session_state.get("add_context_format") not in {"JSON", "PDF"}:
+        st.session_state["add_context_format"] = "JSON"
+    file_format = st.segmented_control("Download format", ["JSON", "PDF"], key="add_context_format")
+    stem = _context_file_stem(iteration.name)
+    if file_format == "PDF":
+        pdf_key = (source, tuple(story.id for story in selected))
+        if st.session_state.get("add_context_pdf_for") != pdf_key:
+            try:
+                st.session_state["add_context_pdf"] = story_context_pdf(document)
+                st.session_state["add_context_pdf_error"] = None
+            except Exception as exc:
+                st.session_state["add_context_pdf"] = None
+                st.session_state["add_context_pdf_error"] = str(exc)
+            st.session_state["add_context_pdf_for"] = pdf_key
+        pdf_payload = st.session_state.get("add_context_pdf")
+        if not pdf_payload:
+            st.error(st.session_state.get("add_context_pdf_error") or "The PDF could not be created.")
+            return
+        data, file_name, mime = pdf_payload, f"{stem}.pdf", "application/pdf"
+    else:
+        data, file_name, mime = json_payload, f"{stem}.json", "application/json"
+    st.download_button(
+        "Download user stories context",
+        data=data,
+        file_name=file_name,
+        mime=mime,
+        key=f"download_story_context_{file_format or 'JSON'}",
+    )
+    st.caption(
+        "Empty fields are left out. The file can include ID, name, description, acceptance criteria, design, "
+        "Field Validations, Scenarios Validations, Core Mapping, and Dependencies."
+    )
+
+
+def _context_file_stem(sprint: str) -> str:
+    cleaned = "".join(character if character.isalnum() else "-" for character in sprint).strip("-")
+    while "--" in cleaned:
+        cleaned = cleaned.replace("--", "-")
+    return f"user-stories-context-{cleaned}" if cleaned else "user-stories-context"
 
 
 def _assignees(

@@ -67,6 +67,7 @@ class StoryRow:
     area_path: str
     url: str
     api_url: str = ""
+    work_item_type: str = ""
 
 
 @dataclass(frozen=True)
@@ -591,6 +592,7 @@ def _parse_story(payload: dict, project: str, base_url: str) -> StoryRow | None:
         area_path=str(fields.get(AREA_FIELD) or ""),
         url=work_item_web_url(base_url, project, item_id),
         api_url=api_url,
+        work_item_type=item_type,
     )
 
 
